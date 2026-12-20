@@ -345,28 +345,26 @@ claude plugin install delegation-pipeline
 
 Removing a marketplace uninstalls its plugins, so the `install` is required, not optional.
 
-**`claude plugin update` does not refresh a directory marketplace.** It compares the
-version in `.claude-plugin/plugin.json` against the installed version and skips the copy
-when they match, reporting `updateOutcome: "up_to_date"` however much the files changed.
-The version string *is* the cache key: installs land in
-`~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`. So either bump the version, or
-sidestep version bookkeeping:
+**Nothing to reinstall after an edit, on a current Claude Code.** It reads a directory
+marketplace's plugin straight from your folder, so the next session sees your edits with no
+version bump (tested on 2.1.310). `claude plugin list` confirms it: look for a `Read from:` line
+naming your checkout. That covers uncommitted edits too, so a half-finished `SKILL.md` is live
+guidance in every new session, and so is whatever branch the checkout is on.
+
+**No `Read from:` line?** That version runs a cached copy instead, and `claude plugin update`
+skips the copy while the version in `.claude-plugin/plugin.json` is unchanged. Reinstall:
 
 ```
 claude plugin uninstall delegation-pipeline && claude plugin install delegation-pipeline
 ```
 
 `install.sh` / `install.ps1` wire [`scripts/post-commit-refresh-plugin.sh`](scripts/post-commit-refresh-plugin.sh)
-into `.git/hooks/post-commit` so that second form runs for you whenever a commit touches
-`skills/`, `commands/` or `.claude-plugin/`. A written reminder would rot the same way the
-pinned clone did, and these files are instructions: stale ones do not break, they steer.
-The hook no-ops unless this checkout is the marketplace source, so it is harmless on a
-machine installing from GitHub. `DELEGATE_SKIP_PLUGIN_REFRESH=1` disables it.
+into `.git/hooks/post-commit` to do that whenever a commit touches `skills/`, `commands/` or
+`.claude-plugin/`. It only matters for those older versions, and it no-ops unless this checkout
+is the marketplace source. `DELEGATE_SKIP_PLUGIN_REFRESH=1` disables it.
 
-Install copies your working tree, **not** `HEAD`: uncommitted edits and even gitignored
-paths (`__pycache__/`, `graphify-out/`) land in the installed copy. Convenient while
-iterating, but it means a half-finished `SKILL.md` becomes live guidance, so finish an edit
-before reinstalling.
+People who install from GitHub still get a cached copy, so **bump the version** for a change to
+reach them.
 
 **Tests:** `python test_delegate.py` and `python test_advise.py`. Stdlib only, and they need no
 key, gateway or config of yours. [CI](.github/workflows/ci.yml) runs both on Linux and Windows
