@@ -907,8 +907,13 @@ def tool_write_file(path, content):
     data = (content or "").encode("utf-8")
     if os.path.isfile(p):
         with open(p, "rb") as f:
-            if f.read() == data:
-                return f"No change: {path} already has exactly this content."
+            before = f.read()
+        # read_file shows the worker "\n" only, so a rewrite of a CRLF file arrives as LF.
+        # Keep the file's main ending unless the worker sent "\r" itself.
+        if b"\r" not in data and before.count(b"\r\n") * 2 > before.count(b"\n"):
+            data = data.replace(b"\n", b"\r\n")
+        if before == data:
+            return f"No change: {path} already has exactly this content."
     os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
     journal_original(p)
     with open(p, "wb") as f:

@@ -18,6 +18,8 @@ delegate.LEDGER_PATH = os.path.join(_SANDBOX, "delegate-usage.jsonl")
 
 import advise
 
+advise.CACHE_PATH = os.path.join(_SANDBOX, "advise-cache.json")
+
 
 def test_contract_lines():
     p = advise.parse_phase_line("building (since 2026-11-20): kitchen sign-off flow")
@@ -134,6 +136,91 @@ def test_load_sessions_sums_columns_separately():
     assert s.weighted == 2 * (2 + 100 * 5 + 1000 * 0.1 + 400 * 2.0), s.weighted
     assert s.model == "claude-opus-5-5", s.model
     assert s.effort == "medium", s.effort
+
+
+def _parse_counter():
+    """Replace advise._read_session with one that records the paths it parses."""
+    parsed, real = [], advise._read_session
+
+    def counting(path):
+        parsed.append(os.path.basename(path))
+        return real(path)
+
+    advise._read_session = counting
+    return parsed, real
+
+
+def test_load_sessions_parses_only_changed_transcripts():
+    tmp = tempfile.mkdtemp()
+    usage = {"input_tokens": 3, "output_tokens": 7}
+    one, two, empty = (os.path.join(tmp, "proj", n + ".jsonl") for n in ("s1", "s2", "s3"))
+    _write_jsonl(one, [_assistant(tmp, "2026-11-30T21:17:26.235Z", usage=usage)])
+    _write_jsonl(two, [_assistant(tmp, "2026-11-30T21:18:26.235Z", usage=usage)])
+    _write_jsonl(empty, [{"type": "user"}])
+    parsed, real = _parse_counter()
+    try:
+        first = advise.load_sessions(tmp, _utc(2026, 1, 1))
+        assert sorted(parsed) == ["s1.jsonl", "s2.jsonl", "s3.jsonl"], parsed
+        del parsed[:]
+        assert advise.load_sessions(tmp, _utc(2026, 1, 1)) == first
+        assert parsed == [], parsed
+        with open(two, "a", encoding="utf-8") as f:
+            f.write(json.dumps(_assistant(tmp, "2026-11-30T21:19:26.235Z", usage=usage)) + "\n")
+        again = advise.load_sessions(tmp, _utc(2026, 1, 1))
+        assert parsed == ["s2.jsonl"], parsed
+        assert [s.input for s in again] == [3, 6], again
+        # The window is applied after the cache, so a cached session can still fall outside it.
+        assert advise.load_sessions(tmp, _utc(2027, 1, 1)) == []
+    finally:
+        advise._read_session = real
+
+
+def test_load_sessions_keeps_progress_when_cut_short():
+    # The hook abandons a scan at its time limit, so each file must be saved as it is read.
+    tmp = tempfile.mkdtemp()
+    for n in ("s1", "s2"):
+        _write_jsonl(os.path.join(tmp, "proj", n + ".jsonl"),
+                     [_assistant(tmp, "2026-11-30T21:17:26.235Z")])
+    real = advise._read_session
+
+    def dies_on_second(path):
+        if path.endswith("s2.jsonl"):
+            raise KeyboardInterrupt
+        return real(path)
+
+    advise._read_session = dies_on_second
+    try:
+        advise.load_sessions(tmp, _utc(2026, 1, 1))
+        assert False, "expected the scan to be cut short"
+    except KeyboardInterrupt:
+        pass
+    finally:
+        advise._read_session = real
+    parsed, real = _parse_counter()
+    try:
+        assert len(advise.load_sessions(tmp, _utc(2026, 1, 1))) == 2
+        assert parsed == ["s2.jsonl"], parsed
+    finally:
+        advise._read_session = real
+
+
+def test_load_sessions_ignores_a_bad_cache():
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "proj", "s1.jsonl")
+    _write_jsonl(path, [_assistant(tmp, "2026-11-30T21:17:26.235Z")])
+    good = advise.load_sessions(tmp, _utc(2026, 1, 1))
+    assert len(good) == 1
+    with open(advise.CACHE_PATH, encoding="utf-8") as f:
+        data = json.load(f)
+    key = os.path.abspath(path)
+    stamp = data["files"][key][0]
+    for bad in ("not json", "[]", json.dumps(dict(data, version="old")),
+                json.dumps(dict(data, files=[])),
+                json.dumps(dict(data, files={key: [stamp, ["too", "short"]]})),
+                json.dumps(dict(data, files={key: 5}))):
+        with open(advise.CACHE_PATH, "w", encoding="utf-8") as f:
+            f.write(bad)
+        assert advise.load_sessions(tmp, _utc(2026, 1, 1)) == good, bad
 
 
 def test_load_sessions_skips_garbage():

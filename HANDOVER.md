@@ -8,9 +8,9 @@ holds what was done, in more detail.
 ## Where things stand (2026-12-19)
 
 - CI is green on `master` on all four jobs (Linux and Windows, Python 3.8 and 3.14):
-  `test_delegate.py` 70 checks, `test_advise.py` 32 checks.
-- Plugin version `0.4.3`, for both the full plugin and `directory-plugin/`. On this machine
-  `claude plugin list` reports `0.4.3`, read from this checkout, and the `delegate` launcher
+  `test_delegate.py` 71 checks, `test_advise.py` 35 checks.
+- Plugin version `0.4.4`, for both the full plugin and `directory-plugin/`. On this machine
+  `claude plugin list` reports `0.4.4`, read from this checkout, and the `delegate` launcher
   points here too, so `master` is what runs.
 - The search fix and the repeat guard (PR #7) are tested with a scripted backend only. No live
   worker run has exercised them yet.
@@ -20,8 +20,4 @@ holds what was done, in more detail.
 
 ## Next
 
-- `write_file` writes the worker's `\n` as is, so a whole-file rewrite of a CRLF file still
-  turns it into LF (`edit_file` no longer does).
-- The advise hook's history scan exceeds its 2.5 s budget on a large project, so the line
-  ships without evidence there. A per-file parse cache in `advise.py` would fix it.
 - Check the directory submission's status.

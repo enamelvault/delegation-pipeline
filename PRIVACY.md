@@ -61,7 +61,7 @@ to the author, and never sent to any host other than the one they authenticate.
 
 ## What is stored on your machine
 
-Two files, both under `~/.claude/`, both local and never transmitted:
+Three files, all under `~/.claude/`, all local and never transmitted:
 
 - **`~/.claude/delegate.config.json`** holds your backend configuration, including any API key
   you choose to put there rather than in your environment.
@@ -72,6 +72,10 @@ Two files, both under `~/.claude/`, both local and never transmitted:
   marked `"ok": false` carrying the backend's error text, so a provider's own message can
   appear here. It exists so `delegate --stats` can show you what you have spent. Delete the
   file at any time to clear it; it is recreated on the next run.
+- **`~/.claude/delegate-advise-cache.json`** is written by `delegate advise` and its hook so they
+  re-read only the transcripts that changed. For each Claude Code transcript it holds the file's
+  path, size and modified time, the session id, the project's path, start and end times, model,
+  effort and token totals, never any of the transcript's text. Delete it at any time.
 
 `~/.claude/bin/delegate` is a launcher script. The full plugin writes it at the start of a
 Claude Code session; with the directory edition, `install.sh` / `install.ps1` writes it when you

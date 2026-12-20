@@ -129,6 +129,130 @@ def _record_tokens(usage: dict):
     return inp, out, cache_write, cache_read, float(weighted)
 
 
+def _assistant_records(path: str):
+    """Yield the assistant records of one transcript. Raises OSError if it cannot be read.
+
+    The substring test comes before json.loads because most of a transcript's bytes are
+    tool results, and parsing those only to drop them was two thirds of the scan.
+    """
+    with open(path, "rb") as f:
+        for line in f:
+            if b'"assistant"' not in line:
+                continue
+            try:
+                rec = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("type") == "assistant":
+                yield rec
+
+
+# One summary per transcript, so a scan re-reads only the files that changed. Without it a
+# large project never fits in the hook's time limit (measured 2026-12-19: 12s for 391 MB).
+CACHE_PATH = os.path.join(os.path.expanduser("~"), ".claude", "delegate-advise-cache.json")
+
+# Part of the cache, so changing the weights or the fields drops every old entry. Bump the
+# number when _read_session changes what it computes.
+_CACHE_VERSION = json.dumps([1, WEIGHTS, Session._fields], sort_keys=True)
+
+
+def _load_cache() -> dict:
+    """{transcript path: (stamp, Session or None)}. Anything unusable is simply left out."""
+    try:
+        with open(CACHE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if data["version"] != _CACHE_VERSION:
+            return {}
+        items = list(data["files"].items())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    cache = {}
+    for path, entry in items:
+        try:
+            stamp, fields = entry
+            session = None
+            if fields is not None:
+                session = Session(*fields)
+                session = session._replace(start=_parse_ts(session.start),
+                                           end=_parse_ts(session.end))
+                if session.start is None or session.end is None:
+                    continue
+        except (TypeError, ValueError):
+            continue
+        if os.path.exists(path):  # drops transcripts Claude Code has since deleted
+            cache[path] = (stamp, session)
+    return cache
+
+
+def _save_cache(cache: dict) -> None:
+    """Write the cache, atomically and best effort: it only ever saves time.
+
+    Two sessions saving at once can lose each other's entries, which costs a re-read.
+    """
+    files = {}
+    for path, (stamp, session) in cache.items():
+        fields = None
+        if session is not None:
+            fields = list(session._replace(start=session.start.isoformat(),
+                                           end=session.end.isoformat()))
+        files[path] = [stamp, fields]
+    tmp = "%s.%d.tmp" % (CACHE_PATH, os.getpid())
+    try:
+        os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": _CACHE_VERSION, "files": files}, f)
+        os.replace(tmp, CACHE_PATH)
+    except (OSError, ValueError, TypeError):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _read_session(path: str) -> Optional[Session]:
+    """The Session one transcript describes, or None when it has no assistant record."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    starts, ends, cwds, models, efforts = [], [], [], [], []
+    totals = [0, 0, 0, 0]
+    weighted = 0.0
+    session_id = None
+    try:
+        for rec in _assistant_records(path):
+            ts = _parse_ts(rec.get("timestamp"))
+            cwd = rec.get("cwd")
+            if ts is None or not cwd:
+                continue
+            if session_id is None:
+                session_id = rec.get("sessionId") or stem
+            starts.append(ts)
+            ends.append(ts)
+            cwds.append(cwd)
+            efforts.append(rec.get("effort"))
+            message = rec.get("message")
+            if not isinstance(message, dict):
+                continue
+            model = message.get("model")
+            if model != "<synthetic>":
+                models.append(model)
+            usage = message.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            inp, out, cache_write, cache_read, w = _record_tokens(usage)
+            totals[0] += inp
+            totals[1] += out
+            totals[2] += cache_write
+            totals[3] += cache_read
+            weighted += w
+    except OSError:
+        return None
+    if not starts:
+        return None
+    return Session(
+        session_id or stem, _most_common(cwds), min(starts), max(ends),
+        _most_common(models), _most_common(efforts),
+        totals[0], totals[1], totals[2], totals[3], weighted)
+
+
 def _encode_project_dir(path: str) -> str:
     """The transcript folder name Claude Code gives a session whose cwd is `path`.
 
@@ -164,61 +288,26 @@ def load_sessions(projects_dir: str, since: datetime.datetime,
     paths = []
     for folder in folders:
         paths.extend(glob.glob(os.path.join(folder, "*.jsonl")))
+    cache = _load_cache()
     for path in sorted(paths):
-        stem = os.path.splitext(os.path.basename(path))[0]
-        starts, ends, cwds, models, efforts = [], [], [], [], []
-        totals = [0, 0, 0, 0]
-        weighted = 0.0
-        session_id = None
         try:
-            handle = open(path, "r", encoding="utf-8", errors="replace")
+            stat = os.stat(path)
         except OSError:
             continue
-        with handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(rec, dict) or rec.get("type") != "assistant":
-                    continue
-                ts = _parse_ts(rec.get("timestamp"))
-                cwd = rec.get("cwd")
-                if ts is None or not cwd:
-                    continue
-                if session_id is None:
-                    session_id = rec.get("sessionId") or stem
-                starts.append(ts)
-                ends.append(ts)
-                cwds.append(cwd)
-                efforts.append(rec.get("effort"))
-                message = rec.get("message")
-                if not isinstance(message, dict):
-                    continue
-                model = message.get("model")
-                if model != "<synthetic>":
-                    models.append(model)
-                usage = message.get("usage")
-                if not isinstance(usage, dict):
-                    continue
-                inp, out, cache_write, cache_read, w = _record_tokens(usage)
-                totals[0] += inp
-                totals[1] += out
-                totals[2] += cache_write
-                totals[3] += cache_read
-                weighted += w
-        if not starts:
-            continue
-        start, end = min(starts), max(ends)
-        if end < since:
-            continue
-        sessions.append(Session(
-            session_id or stem, _most_common(cwds), start, end,
-            _most_common(models), _most_common(efforts),
-            totals[0], totals[1], totals[2], totals[3], weighted))
+        # Stamped before reading: lines appended meanwhile change the stamp next time.
+        stamp = [stat.st_size, stat.st_mtime_ns]
+        key = os.path.abspath(path)
+        hit = cache.get(key)
+        if hit is not None and hit[0] == stamp:
+            session = hit[1]
+        else:
+            session = _read_session(path)
+            cache[key] = (stamp, session)
+            # Saved per file, not at the end: the hook abandons a slow scan, and the next
+            # session has to start from what this one got through.
+            _save_cache(cache)
+        if session is not None and session.end >= since:
+            sessions.append(session)
     sessions.sort(key=lambda s: s.start)
     return sessions
 
@@ -571,25 +660,15 @@ def _last_assistant_setting(path: str) -> Tuple[Optional[str], Optional[str]]:
     model = None
     effort = None
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(rec, dict) or rec.get("type") != "assistant":
-                    continue
-                message = rec.get("message")
-                if not isinstance(message, dict):
-                    continue
-                found = message.get("model")
-                if not found or found == "<synthetic>":
-                    continue
-                model = found
-                effort = rec.get("effort")
+        for rec in _assistant_records(path):
+            message = rec.get("message")
+            if not isinstance(message, dict):
+                continue
+            found = message.get("model")
+            if not found or found == "<synthetic>":
+                continue
+            model = found
+            effort = rec.get("effort")
     except OSError:
         return None, None
     return model, effort
