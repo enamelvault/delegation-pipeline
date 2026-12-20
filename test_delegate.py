@@ -190,6 +190,36 @@ def test_repeat_guard_lets_a_worker_recheck_after_an_edit():
     assert not any("unchanged" in r for r in seen), seen
 
 
+def test_find_files_handles_a_file_and_a_missing_path():
+    _search_repo()
+    assert delegate.tool_find_files("*.luau", "src/big.luau") == "src/big.luau"
+    assert delegate.tool_find_files("*.py", "src/big.luau") == "(no matches)"
+    assert delegate.tool_find_files("*", "gone") == "Path does not exist: gone"
+    assert delegate.tool_find_files("*.luau") == "src/big.luau"
+
+
+def test_a_failed_edit_is_not_counted_as_an_edit():
+    # Counting one let a run that changed nothing go on to run and pass --verify.
+    _search_repo()
+    _, usage, seen = _run_loop([
+        ("write_file", {"path": "../outside.txt", "content": "x"}),
+        ("edit_file", {"path": "../outside.txt", "old_string": "a", "new_string": "b"}),
+        ("write_file", {"path": "top.txt"}),
+        ("write_file", {"path": "top.txt", "content": "lone surrogate \ud800"})])
+    assert usage["edits"] == 0, (usage, seen)
+    with open(os.path.join(delegate.ROOT, "top.txt")) as f:
+        assert f.read() == "needle\n", "a write that cannot be encoded must not truncate"
+
+
+def test_repeat_guard_catches_rewriting_the_same_content():
+    _search_repo()
+    same = ("write_file", {"path": "new.txt", "content": "caf\u00e9\r\n"})
+    summary, usage, seen = _run_loop([same] * 40)
+    assert usage["edits"] == 1, usage
+    assert seen[0].startswith("Wrote ") and seen[1].startswith("No change"), seen
+    assert summary.startswith("Stopped early"), summary
+
+
 def test_summarize_ledger_totals():
     rows = [
         {"ts": "2026-09-01T10:00:00Z", "backend": "deepseek", "model": "deepseek-chat",

@@ -784,10 +784,20 @@ def tool_list_dir(path="."):
     return "\n".join(entries) if entries else "(empty)"
 
 
+def _walk(base):
+    """os.walk(), except that a file yields itself. os.walk() yields nothing for one,
+    which the search tools then reported as "(no matches)"."""
+    if os.path.isfile(base):
+        return [(os.path.dirname(base), [], [os.path.basename(base)])]
+    return os.walk(base)
+
+
 def tool_find_files(pattern, path="."):
     base = safe_path(path)
+    if not os.path.exists(base):
+        return f"Path does not exist: {path}"
     hits = []
-    for dirpath, dirnames, filenames in os.walk(base):
+    for dirpath, dirnames, filenames in _walk(base):
         dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS]
         for fn in filenames:
             if fnmatch.fnmatch(fn, pattern):
@@ -893,10 +903,16 @@ def rollback_journal():
 
 def tool_write_file(path, content):
     p = safe_path(path)
+    # Encode before opening: text that cannot be encoded must not truncate the file.
+    data = (content or "").encode("utf-8")
+    if os.path.isfile(p):
+        with open(p, "rb") as f:
+            if f.read() == data:
+                return f"No change: {path} already has exactly this content."
     os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
     journal_original(p)
-    with open(p, "w", encoding="utf-8", newline="") as f:
-        f.write(content if content is not None else "")
+    with open(p, "wb") as f:
+        f.write(data)
     return f"Wrote {len(content or '')} chars to {path}"
 
 
@@ -914,13 +930,13 @@ def tool_edit_file(path, old_string, new_string, replace_all=False):
     if count > 1 and not replace_all:
         return (f"old_string matches {count} times; it must be unique. "
                 f"Add surrounding context, or pass replace_all=true.")
-    text = text.replace(old_string, new_string)
+    data = text.replace(old_string, new_string).encode("utf-8")  # before opening, as above
     # Journal here, not at the top: every return above rejected the edit without
     # touching the file, and journalling those would make rollback rewrite files
     # the worker never changed.
     journal_original(p)
-    with open(p, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    with open(p, "wb") as f:
+        f.write(data)
     return f"Edited {path} ({count} replacement{'s' if count != 1 else ''})."
 
 
@@ -933,13 +949,9 @@ def tool_search_text(pattern, path=".", glob="*"):
     if not os.path.exists(base):
         return f"Path does not exist: {path}"
     if os.path.isfile(base):
-        # os.walk() yields nothing for a file, which reads as "(no matches)". A file
-        # named outright is searched whatever the glob says.
-        walk, glob = [(os.path.dirname(base), [], [os.path.basename(base)])], "*"
-    else:
-        walk = os.walk(base)
+        glob = "*"  # a file named outright is searched whatever the glob says
     out = []
-    for dirpath, dirnames, filenames in walk:
+    for dirpath, dirnames, filenames in _walk(base):
         dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS]
         for fn in filenames:
             if not fnmatch.fnmatch(fn, glob):
@@ -1355,6 +1367,7 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
             name = fn.get("name", "")
             raw_args = fn.get("arguments") or "{}"
             args = None
+            edited = False
             try:
                 args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
             except ValueError:
@@ -1371,9 +1384,11 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
                 log(f"[step {step}] view_image({str(src)[:60]}) -> {(result.splitlines() or [''])[0][:120]}")
             elif args is not None:
                 result = run_tool(name, args)
-                if name in ("write_file", "edit_file") and not result.lower().startswith(
-                    ("no change", "not a file", "old_string", "bad ")
-                ):
+                # Match the two success messages, not a list of failures: a failure
+                # missing from that list counted as an edit.
+                edited = (name in ("write_file", "edit_file")
+                          and result.startswith(("Wrote ", "Edited ")))
+                if edited:
                     edits += 1
                     usage["edits"] = edits
                     if edited_paths is not None:
@@ -1390,7 +1405,7 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
                                 pass
                 log(f"[step {step}] {name}({_brief(args)}) -> {(result.splitlines() or [''])[0][:120]}")
             key = (name, json.dumps(raw_args if args is None else args, sort_keys=True))
-            if name in ("write_file", "edit_file") and result.startswith(("Wrote ", "Edited ")):
+            if edited:
                 seen.clear()  # the files changed, so checking them again is progress
             elif key in seen and seen[key][0] == result:
                 seen[key][1] += 1

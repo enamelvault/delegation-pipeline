@@ -8,7 +8,7 @@ holds what was done, in more detail.
 ## Where things stand (2026-12-12)
 
 - `master` is level with `origin/master` at the merge of PR #3, and CI is green on all four
-  jobs (Linux and Windows, Python 3.8 and 3.14): `test_delegate.py` 65 checks, `test_advise.py`
+  jobs (Linux and Windows, Python 3.8 and 3.14): `test_delegate.py` 68 checks, `test_advise.py`
   32 checks.
 - Plugin version `0.4.3`, for both the full plugin and `directory-plugin/`. The installed
   plugin on this machine is still `0.4.2` until it is refreshed from this checkout.
