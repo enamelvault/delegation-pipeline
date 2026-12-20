@@ -920,10 +920,17 @@ def tool_edit_file(path, old_string, new_string, replace_all=False):
     p = safe_path(path)
     if not os.path.isfile(p):
         return f"Not a file: {path}"
-    with open(p, "r", encoding="utf-8") as f:
+    # newline="" keeps the file's own endings; translating them rewrote every line of a
+    # CRLF file. The worker only ever sees "\n" (read_file translates), so match that up.
+    with open(p, "r", encoding="utf-8", newline="") as f:
         text = f.read()
     if old_string == new_string:
         return "No change: old_string and new_string are identical."
+    if "\r\n" in text:
+        old_crlf, new_crlf = (s.replace("\r\n", "\n").replace("\n", "\r\n")
+                              for s in (old_string, new_string))
+        if old_crlf in text:  # else a mixed file: try the strings as given
+            old_string, new_string = old_crlf, new_crlf
     count = text.count(old_string)
     if count == 0:
         return "old_string not found. Read the file and match exactly (incl. whitespace)."

@@ -220,6 +220,25 @@ def test_repeat_guard_catches_rewriting_the_same_content():
     assert summary.startswith("Stopped early"), summary
 
 
+def test_edit_file_keeps_the_files_line_endings():
+    # read_file shows the worker "\n" whatever is on disk, so its strings arrive with "\n".
+    delegate.ROOT = os.path.realpath(tempfile.mkdtemp())
+    target = os.path.join(delegate.ROOT, "a.txt")
+    for before, old, new, after in (
+        (b"one\r\ntwo\r\nend\r\n", "one", "1", b"1\r\ntwo\r\nend\r\n"),
+        (b"one\r\ntwo\r\nend\r\n", "one\ntwo", "1\n2\n3", b"1\r\n2\r\n3\r\nend\r\n"),
+        (b"one\r\ntwo\r\nend\r\n", "one\r\ntwo", "1\r\n2", b"1\r\n2\r\nend\r\n"),
+        (b"one\ntwo\nend\n", "one\ntwo", "1\n2", b"1\n2\nend\n"),
+        (b"top\r\none\ntwo\n", "one\ntwo", "1\n2", b"top\r\n1\n2\n"),  # mixed endings
+    ):
+        with open(target, "wb") as f:
+            f.write(before)
+        out = delegate.tool_edit_file("a.txt", old, new)
+        with open(target, "rb") as f:
+            got = f.read()
+        assert out.startswith("Edited ") and got == after, (before, old, out, got)
+
+
 def test_summarize_ledger_totals():
     rows = [
         {"ts": "2026-09-01T10:00:00Z", "backend": "deepseek", "model": "deepseek-chat",
