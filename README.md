@@ -71,7 +71,7 @@ put one there. Each key is sent only to the provider it belongs to, as that prov
 `Authorization` header. Keys are never logged, never written to the usage ledger, and never
 sent anywhere else.
 
-**What it writes outside the repository.** Two things, both under `~/.claude/`:
+**What it writes outside the repository.** Three things, both under `~/.claude/`:
 
 - `~/.claude/bin/delegate`, the launcher, created at session start by
   [`scripts/ensure_launcher.py`](scripts/ensure_launcher.py) (see [Install](#install)).
@@ -79,6 +79,9 @@ sent anywhere else.
   backend, model, token counts, the repository's name and **full path** (never its contents),
   and whether verify and commit succeeded. It never leaves your machine, and `delegate --stats` reads it.
   Delete the file to opt out; it is recreated on the next run.
+- `~/.claude/delegate-advise-cache.json`, written by `delegate advise` and its hook so they
+  re-read only the transcripts that changed: each transcript's path, project path, times, model,
+  effort and token counts, never its text. Safe to delete.
 
 **The one download-and-run command, and it is yours to run.** The `free` backend needs an
 OmniRoute gateway, which is an npm package started with `npx --yes omniroute`. That command

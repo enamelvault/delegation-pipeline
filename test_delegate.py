@@ -249,6 +249,31 @@ def test_docs_admit_the_ledger_stores_the_repo_path():
             assert "full path**" in f.read(), f"{name} must say the ledger stores the path"
 
 
+def test_write_file_keeps_an_existing_files_line_endings():
+    # The worker never sees "\r\n" (read_file translates), so a rewrite arrives with "\n".
+    delegate.ROOT = os.path.realpath(tempfile.mkdtemp())
+    target = os.path.join(delegate.ROOT, "a.txt")
+    for before, content, after in (
+        (b"one\r\ntwo\r\n", "1\n2\n3\n", b"1\r\n2\r\n3\r\n"),
+        (b"one\ntwo\n", "1\n2\n", b"1\n2\n"),
+        (b"one\ntwo\n", "1\r\n2\r\n", b"1\r\n2\r\n"),  # asked for outright
+        (b"a\nb\nc\r\n", "1\n2\n", b"1\n2\n"),  # mixed, mostly "\n"
+        (None, "1\n2\n", b"1\n2\n"),
+    ):
+        if os.path.exists(target):
+            os.remove(target)
+        if before is not None:
+            with open(target, "wb") as f:
+                f.write(before)
+        delegate.tool_write_file("a.txt", content)
+        with open(target, "rb") as f:
+            got = f.read()
+        assert got == after, (before, content, got)
+    with open(target, "wb") as f:
+        f.write(b"one\r\ntwo\r\n")
+    assert delegate.tool_write_file("a.txt", "one\ntwo\n").startswith("No change")
+
+
 def test_summarize_ledger_totals():
     rows = [
         {"ts": "2026-09-01T10:00:00Z", "backend": "deepseek", "model": "deepseek-chat",
