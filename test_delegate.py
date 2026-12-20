@@ -239,6 +239,16 @@ def test_edit_file_keeps_the_files_line_endings():
         assert out.startswith("Edited ") and got == after, (before, old, out, got)
 
 
+def test_docs_admit_the_ledger_stores_the_repo_path():
+    # Both docs promised "not its path" for weeks after repo_path joined the ledger.
+    assert "repo_path" in delegate._attempt_entry(
+        "free", {"model": "m"}, delegate.BackendError("x"), 0)
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in ("README.md", "PRIVACY.md"):
+        with open(os.path.join(here, name), encoding="utf-8") as f:
+            assert "full path**" in f.read(), f"{name} must say the ledger stores the path"
+
+
 def test_summarize_ledger_totals():
     rows = [
         {"ts": "2026-09-01T10:00:00Z", "backend": "deepseek", "model": "deepseek-chat",

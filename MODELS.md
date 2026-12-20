@@ -5,8 +5,7 @@ orchestrator's choice: `delegate "<task>"` defaults to `deepseek` (`free` is opt
 to `deepseek` on a transport error), and each backend has a default model, so the normal path needs nothing from this
 file. Naming `--model` also *disables* the escalation, since a model id belongs to one
 backend. Pin one for a specific capability (vision, a stronger free model, forcing a no-cost
-route), not as routine practice. For `free` (OmniRoute) a pin means an `auto/*` route; for
-`nvidia` and the paid backends it means a concrete model id.
+route), not as routine practice. A pin is always a concrete model id, on `free` too.
 
 ## The worker needs tool calling
 
@@ -140,7 +139,7 @@ instead of taking the tier down until someone edits the config. Verified end to 
 
 **The `auto/*` aliases are intermittent, not uniformly dead.** `auto/coding` served a real
 delegation on 2026-10-22, the day after every alias 502'd. That does not make them worth
-using: a pinned id is the predictable one, and the table below is what to pin. It does mean
+using: a pinned id is the predictable one, and the table above is what to pin. It does mean
 "the alias failed" is evidence about one moment, not a permanent fact, so do not re-derive the
 pool's health from a single alias call.
 
@@ -209,11 +208,11 @@ NVIDIA account.
 
 ## Which backend first
 
-1. `free` (OmniRoute) when its pool is healthy: $0, no credits burned.
-2. `nvidia` when free is dry: free trial credits, strong tool-calling models.
-3. `openrouter` when you want a **pinned** free/vision model, or NVIDIA is dry and
-   OmniRoute's pool is exhausted: free `:free` models (rate-limited) or cheap paid ones.
-4. `deepseek` for reliability-sensitive or trickier work: cheap and dependable.
+1. `deepseek`, the default, for everything unless one of these applies.
+2. `openrouter` for a **pinned** free or vision model: `:free` ids (rate-limited) or cheap
+   paid ones. Preferred over `nvidia`, whose trial credits are finite.
+3. `nvidia` for a stronger free model than a `:free` id gives.
+4. `free` (OmniRoute) for $0 mechanical edits whose diff you will check.
 5. `kimi` only when explicitly asked: premium.
 
 ## How Opus should decide

@@ -8,6 +8,10 @@ Rules:
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
 - After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
 
+## Phase
+
+shipped (since 2026-12-19): public and in daily use; fixes and docs as they come up
+
 ## Where things are written down
 
 | File | What it holds |
@@ -28,7 +32,8 @@ Rules:
 
 **The skills and commands are instructions, not documentation.** A stale one does not break,
 it quietly steers every session, so they are the first thing to correct when behaviour
-changes, and `scripts/post-commit-refresh-plugin.sh` reinstalls the plugin when they do.
+changes. An edit in this checkout is live in the next session, committed or not (README, "If you
+develop this repo").
 
 `HANDOVER.md` holds **current state only** - where things stand, what is half-done, what is
 next. Before adding a line to it, ask: will this still be true in a month? If yes it belongs in

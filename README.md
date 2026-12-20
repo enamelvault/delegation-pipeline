@@ -27,7 +27,7 @@ The backend is optional and defaults to `deepseek`, or to whatever you set as
 `deepseek` automatically. See [Backends](#backends).
 
 **New here, or setting this up for someone who is?** Read
-[GETTING-STARTED.md](GETTING-STARTED.md): Windows, from nothing but Claude Code, about ten
+[GETTING-STARTED.md](GETTING-STARTED.md): Windows, from nothing but Claude Code, about fifteen
 minutes, and $5 of DeepSeek credit if you want it to stay that cheap. The rest of this README
 assumes you are already running.
 
@@ -76,8 +76,8 @@ sent anywhere else.
 - `~/.claude/bin/delegate`, the launcher, created at session start by
   [`scripts/ensure_launcher.py`](scripts/ensure_launcher.py) (see [Install](#install)).
 - `~/.claude/delegate-usage.jsonl`, a local usage ledger of one line per run: timestamp,
-  backend, model, token counts, repository **name** (not path, not contents), and whether
-  verify and commit succeeded. It never leaves your machine, and `delegate --stats` reads it.
+  backend, model, token counts, the repository's name and **full path** (never its contents),
+  and whether verify and commit succeeded. It never leaves your machine, and `delegate --stats` reads it.
   Delete the file to opt out; it is recreated on the next run.
 
 **The one download-and-run command, and it is yours to run.** The `free` backend needs an
@@ -206,11 +206,11 @@ All of them are just an OpenAI-compatible base URL + model + key, configured in
 ### Default tier and escalation
 
 Naming no backend gets you `deepseek`. `free` is opt-in: `delegate free "<task>"`.
-If `free` fails before the worker has edited anything, the run tries the tier's other
-model ids and then escalates once to `deepseek`, saying so on stderr:
+If `free` fails, the run tries the tier's other model ids and then escalates once to
+`deepseek`, saying so on stderr:
 
 ```
-delegate: free failed with no edits made, escalating to deepseek: ...
+delegate: free failed, escalating to deepseek: ...
 ```
 
 `free` used to be the default, on the strength of `bench/tasks.json` on 2026-10-01,
@@ -243,7 +243,7 @@ started 502ing on 2026-10-21 the whole free tier was down until a human noticed 
 edited the config. The spares are exhausted before the backend hop, since another id
 on a $0 tier beats a paid one.
 
-Two deliberate limits:
+Three deliberate limits:
 
 - **A failed attempt is rolled back, then escalated.** The worker's edits are
   all-or-nothing: `delegate` snapshots each file's bytes the first time a run is about
@@ -345,32 +345,31 @@ claude plugin install delegation-pipeline
 
 Removing a marketplace uninstalls its plugins, so the `install` is required, not optional.
 
-**`claude plugin update` does not refresh a directory marketplace.** It compares the
-version in `.claude-plugin/plugin.json` against the installed version and skips the copy
-when they match, reporting `updateOutcome: "up_to_date"` however much the files changed.
-The version string *is* the cache key: installs land in
-`~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`. So either bump the version, or
-sidestep version bookkeeping:
+**Nothing to reinstall after an edit, on a current Claude Code.** It reads a directory
+marketplace's plugin straight from your folder, so the next session sees your edits with no
+version bump (tested on 2.1.310). `claude plugin list` confirms it: look for a `Read from:` line
+naming your checkout. That covers uncommitted edits too, so a half-finished `SKILL.md` is live
+guidance in every new session, and so is whatever branch the checkout is on.
+
+**No `Read from:` line?** That version runs a cached copy instead, and `claude plugin update`
+skips the copy while the version in `.claude-plugin/plugin.json` is unchanged. Reinstall:
 
 ```
 claude plugin uninstall delegation-pipeline && claude plugin install delegation-pipeline
 ```
 
 `install.sh` / `install.ps1` wire [`scripts/post-commit-refresh-plugin.sh`](scripts/post-commit-refresh-plugin.sh)
-into `.git/hooks/post-commit` so that second form runs for you whenever a commit touches
-`skills/`, `commands/` or `.claude-plugin/`. A written reminder would rot the same way the
-pinned clone did, and these files are instructions: stale ones do not break, they steer.
-The hook no-ops unless this checkout is the marketplace source, so it is harmless on a
-machine installing from GitHub. `DELEGATE_SKIP_PLUGIN_REFRESH=1` disables it.
+into `.git/hooks/post-commit` to do that whenever a commit touches `skills/`, `commands/` or
+`.claude-plugin/`. It only matters for those older versions, and it no-ops unless this checkout
+is the marketplace source. `DELEGATE_SKIP_PLUGIN_REFRESH=1` disables it.
 
-Install copies your working tree, **not** `HEAD`: uncommitted edits and even gitignored
-paths (`__pycache__/`, `graphify-out/`) land in the installed copy. Convenient while
-iterating, but it means a half-finished `SKILL.md` becomes live guidance, so finish an edit
-before reinstalling.
+People who install from GitHub still get a cached copy, so **bump the version** for a change to
+reach them.
 
-**Tests:** `python test_delegate.py`. Stdlib only, and it needs no key, gateway or config of
-yours. [CI](.github/workflows/ci.yml) runs it on Linux and Windows under Python 3.8 and 3.14.
-It ends by printing the number of checks it ran, so a run that stopped early shows.
+**Tests:** `python test_delegate.py` and `python test_advise.py`. Stdlib only, and they need no
+key, gateway or config of yours. [CI](.github/workflows/ci.yml) runs both on Linux and Windows
+under Python 3.8 and 3.14. Each ends by printing the number of checks it ran, so a run that
+stopped early shows.
 
 **One piece, not two.** The plugin ships the commands, the skills, and the worker, and sets
 up its own launcher. A clone only changes which copy of `delegate.py` that launcher points
@@ -403,10 +402,8 @@ its automatic escalation to `deepseek` on a transport error.
   claim the local gateway is keyless. It is not: `/v1/*` always requires a Bearer key, and
   Settings > Security states that authorization model with no toggle to turn it off. Without a
   key `delegate` sends no `Authorization` header at all and every call fails
-  `401 invalid_api_key`, which looks exactly like "OmniRoute is down". It is no longer the
-  default because it passed verify 0 of 14 runs since 2026-12-01 while `deepseek` passed 23
-  of 27, and the escalation only fires on transport errors, so a `free` run that answers with
-  broken code is never escalated. Reach for it for mechanical work you will verify.
+  `401 invalid_api_key`, which looks exactly like "OmniRoute is down". Why it is not
+  the default: [Default tier and escalation](#default-tier-and-escalation).
 - **deepseek / kimi**: set env vars, or paste the key into `delegate.config.json`
   (that file is git-ignored):
   ```bash
@@ -542,7 +539,7 @@ the whole run.
 
 # real grunt work
 ~/.claude/bin/delegate deepseek "Add type hints to every function in src/parser.py"
-~/.claude/bin/delegate free --model auto/cheap "Write a docstring for each function in utils/"
+~/.claude/bin/delegate free "Write a docstring for each function in utils/"
 ~/.claude/bin/delegate nvidia "Convert callbacks to async/await in api/client.py"
 
 # vision: attach an image (needs a vision-capable model)
@@ -554,10 +551,16 @@ Step logs stream to **stderr**; the final **summary** prints to **stdout**.
 
 Flags: `--dir <path>` (repo root, default cwd), `--model <id>` (override),
 `--image <path|url>` (attach an image, repeatable, needs a vision model; the worker can also
-fetch images mid-task via its `view_image` tool), `--max-steps N`, `--list-models` (print the
+fetch images mid-task via its `view_image` tool), `--max-steps N` (default 40), `--list-models` (print the
 backend's catalog and exit), `--stats` (print the running savings tally and exit), `--ledger <path>` (read the ledger
 from somewhere else, e.g. the published snapshot), plus
 `--verify` / `--commit` (below).
+
+A run can also end before the worker says it is done: at the step limit, or with `Stopped early`
+when the worker makes the same tool call for the fourth time, gets the same answer, and has
+edited nothing in between. Neither escalates to another backend. Any edits made so far stay in
+the tree and still go through `--verify` and `--commit`, so read the summary: sharpen the brief
+rather than rerunning it unchanged.
 
 ### The usage ledger
 
@@ -575,9 +578,8 @@ failures and commits, plus breakdowns by backend, model, repo, and month.
 
 The offloaded-token count is **measured** from the backend's own `usage` fields. The "claude
 tokens avoided" figure is an **estimate**: it applies the median review ratio from
-[`bench/RESULTS.md`](bench/RESULTS.md) (reviewing a worker's diff costs about 13.9% of doing
-the task inline, so roughly 86.1% of the offloaded tokens never reach your subscription). The
-dollar figures are rough blended per-tier prices, useful for a sense of scale, not billing.
+[`bench/RESULTS.md`](bench/RESULTS.md) (the current figure is in
+[Measured impact](#measured-impact), which is generated from it). The dollar figures are rough blended per-tier prices, useful for a sense of scale, not billing.
 
 The file is plain JSONL, one run per line, so it can be grepped, piped into `jq`, or deleted
 freely. Deleting it just resets the tally; nothing else depends on it.
@@ -637,8 +639,7 @@ Force one by naming it: `delegate free --model mistral/codestral-2508 "..."` or
 
 ### From inside Claude Code: `/delegate`
 
-The installer also drops a `/delegate` slash command into `~/.claude/commands/`, so you can
-trigger a delegation without leaving your Claude session:
+The plugin ships a `/delegate` slash command, so you can trigger a delegation without leaving your Claude session:
 
 ```
 /delegate deepseek Add type hints to every function in src/parser.py

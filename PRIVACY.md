@@ -4,7 +4,7 @@
 no service behind it, no account, and no server operated by its author. Nothing in this
 project reports to the author, and the author receives no data about you or your use of it.
 
-Last updated: 2026-11-18. This policy covers the `delegation-pipeline` plugin, in both of its
+Last updated: 2026-12-19. This policy covers the `delegation-pipeline` plugin, in both of its
 forms, and the `delegate` worker. The full plugin (installed from this repository's marketplace)
 ships the worker. The directory edition (the `directory-plugin/` folder) ships only skills and
 commands: it sends nothing and runs nothing itself, and the worker it tells Claude to use is
@@ -67,7 +67,7 @@ Two files, both under `~/.claude/`, both local and never transmitted:
   you choose to put there rather than in your environment.
 - **`~/.claude/delegate-usage.jsonl`** is a usage ledger with one line per run: timestamp,
   backend, model, token counts, how many files were edited (a count, never the names or the
-  contents), elapsed time, the repository's **directory name** (not its path and not its
+  contents), elapsed time, the repository's **directory name and full path** (never its
   contents), and whether verify and commit succeeded. A run that failed outright adds a line
   marked `"ok": false` carrying the backend's error text, so a provider's own message can
   appear here. It exists so `delegate --stats` can show you what you have spent. Delete the
