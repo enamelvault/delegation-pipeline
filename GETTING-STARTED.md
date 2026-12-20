@@ -56,13 +56,14 @@ Missing? Python was not on PATH when the session started. Redo step 1, restart t
 
 ## 3. DeepSeek, and why it is the answer
 
-A backend is just the model that does the work. Four ship configured and **none has a key
+A backend is just the model that does the work. Five ship configured and **none has a key
 yet**, so your first delegation fails until you do this.
 
 Use **deepseek**. It is not free, but:
 
-- ~$0.28 per million tokens. For scale, this project's own ledger has spent **$24.84 across
-  144 deepseek runs** and 88.7M tokens, so **$5 is roughly 25 to 30 real delegations**
+- ~$0.28 per million tokens. For scale, this project's own ledger shows about **$89 across
+  285 deepseek runs** (December 2026, estimated at that rate), around $0.31 each, so **$5 is
+  roughly 15 real delegations**, more if the tasks are small
 - roughly Sonnet-class, which means it can be trusted with a real module or a refactor,
   not just boilerplate
 - **several times faster than the free tiers.** Measured on the same small task: 28 seconds
