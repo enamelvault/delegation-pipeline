@@ -241,6 +241,7 @@ IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__",
                "dist", "build", ".next", ".mypy_cache", ".pytest_cache"}
 MAX_READ_BYTES = 200_000
 MAX_SEARCH_MATCHES = 200
+MAX_REPEATS = 3  # identical tool calls answered with a note before the run is ended
 MAX_IMAGE_BYTES = 8_000_000
 IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
               ".gif": "image/gif", ".webp": "image/webp"}
@@ -783,10 +784,20 @@ def tool_list_dir(path="."):
     return "\n".join(entries) if entries else "(empty)"
 
 
+def _walk(base):
+    """os.walk(), except that a file yields itself. os.walk() yields nothing for one,
+    which the search tools then reported as "(no matches)"."""
+    if os.path.isfile(base):
+        return [(os.path.dirname(base), [], [os.path.basename(base)])]
+    return os.walk(base)
+
+
 def tool_find_files(pattern, path="."):
     base = safe_path(path)
+    if not os.path.exists(base):
+        return f"Path does not exist: {path}"
     hits = []
-    for dirpath, dirnames, filenames in os.walk(base):
+    for dirpath, dirnames, filenames in _walk(base):
         dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS]
         for fn in filenames:
             if fnmatch.fnmatch(fn, pattern):
@@ -892,10 +903,16 @@ def rollback_journal():
 
 def tool_write_file(path, content):
     p = safe_path(path)
+    # Encode before opening: text that cannot be encoded must not truncate the file.
+    data = (content or "").encode("utf-8")
+    if os.path.isfile(p):
+        with open(p, "rb") as f:
+            if f.read() == data:
+                return f"No change: {path} already has exactly this content."
     os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
     journal_original(p)
-    with open(p, "w", encoding="utf-8", newline="") as f:
-        f.write(content if content is not None else "")
+    with open(p, "wb") as f:
+        f.write(data)
     return f"Wrote {len(content or '')} chars to {path}"
 
 
@@ -903,23 +920,30 @@ def tool_edit_file(path, old_string, new_string, replace_all=False):
     p = safe_path(path)
     if not os.path.isfile(p):
         return f"Not a file: {path}"
-    with open(p, "r", encoding="utf-8") as f:
+    # newline="" keeps the file's own endings; translating them rewrote every line of a
+    # CRLF file. The worker only ever sees "\n" (read_file translates), so match that up.
+    with open(p, "r", encoding="utf-8", newline="") as f:
         text = f.read()
     if old_string == new_string:
         return "No change: old_string and new_string are identical."
+    if "\r\n" in text:
+        old_crlf, new_crlf = (s.replace("\r\n", "\n").replace("\n", "\r\n")
+                              for s in (old_string, new_string))
+        if old_crlf in text:  # else a mixed file: try the strings as given
+            old_string, new_string = old_crlf, new_crlf
     count = text.count(old_string)
     if count == 0:
         return "old_string not found. Read the file and match exactly (incl. whitespace)."
     if count > 1 and not replace_all:
         return (f"old_string matches {count} times; it must be unique. "
                 f"Add surrounding context, or pass replace_all=true.")
-    text = text.replace(old_string, new_string)
+    data = text.replace(old_string, new_string).encode("utf-8")  # before opening, as above
     # Journal here, not at the top: every return above rejected the edit without
     # touching the file, and journalling those would make rollback rewrite files
     # the worker never changed.
     journal_original(p)
-    with open(p, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    with open(p, "wb") as f:
+        f.write(data)
     return f"Edited {path} ({count} replacement{'s' if count != 1 else ''})."
 
 
@@ -929,8 +953,12 @@ def tool_search_text(pattern, path=".", glob="*"):
         rx = re.compile(pattern)
     except re.error as e:
         return f"Bad regex: {e}"
+    if not os.path.exists(base):
+        return f"Path does not exist: {path}"
+    if os.path.isfile(base):
+        glob = "*"  # a file named outright is searched whatever the glob says
     out = []
-    for dirpath, dirnames, filenames in os.walk(base):
+    for dirpath, dirnames, filenames in _walk(base):
         dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS]
         for fn in filenames:
             if not fnmatch.fnmatch(fn, glob):
@@ -999,7 +1027,7 @@ TOOLS_SPEC = [
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string", "description": "Python regex"},
-                    "path": {"type": "string", "description": "Root, default '.'"},
+                    "path": {"type": "string", "description": "File or directory, default '.'"},
                     "glob": {"type": "string", "description": "Filename glob, default '*'"},
                 },
                 "required": ["pattern"],
@@ -1301,6 +1329,9 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
     # success from this number.
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
              "calls": 0, "edits": 0}
+    # (tool, arguments) -> [result, repeats] since the last edit. A worker that asks the
+    # same question again gets the same answer, and once burned 40 steps doing so.
+    seen = {}
     for step in range(1, max_steps + 1):
         try:
             resp = chat_completion(backend, messages, timeout)
@@ -1336,12 +1367,14 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
             "content": msg.get("content") or "",
             "tool_calls": tool_calls,
         })
+        looping = None  # name of a tool call repeated MAX_REPEATS times
         pending_images = []  # (src, uri) to attach as user turns after the tool replies
         for call in tool_calls:
             fn = call.get("function", {})
             name = fn.get("name", "")
             raw_args = fn.get("arguments") or "{}"
             args = None
+            edited = False
             try:
                 args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
             except ValueError:
@@ -1358,9 +1391,11 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
                 log(f"[step {step}] view_image({str(src)[:60]}) -> {(result.splitlines() or [''])[0][:120]}")
             elif args is not None:
                 result = run_tool(name, args)
-                if name in ("write_file", "edit_file") and not result.lower().startswith(
-                    ("no change", "not a file", "old_string", "bad ")
-                ):
+                # Match the two success messages, not a list of failures: a failure
+                # missing from that list counted as an edit.
+                edited = (name in ("write_file", "edit_file")
+                          and result.startswith(("Wrote ", "Edited ")))
+                if edited:
                     edits += 1
                     usage["edits"] = edits
                     if edited_paths is not None:
@@ -1376,11 +1411,26 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
                             except Exception:  # noqa: BLE001 - telemetry, never fatal
                                 pass
                 log(f"[step {step}] {name}({_brief(args)}) -> {(result.splitlines() or [''])[0][:120]}")
+            key = (name, json.dumps(raw_args if args is None else args, sort_keys=True))
+            if edited:
+                seen.clear()  # the files changed, so checking them again is progress
+            elif key in seen and seen[key][0] == result:
+                seen[key][1] += 1
+                if seen[key][1] >= MAX_REPEATS:
+                    looping = name
+                result = (f"Repeated call: the result of this exact {name} call is unchanged, "
+                          f"see above. Try something else, or finish with your summary.")
+            else:
+                seen[key] = [result, 0]
             messages.append({
                 "role": "tool",
                 "tool_call_id": call.get("id", ""),
                 "content": result,
             })
+        if looping:
+            log(f"[step {step}] stopped: {looping} repeated with the same arguments")
+            return (f"Stopped early at step {step}: the worker kept repeating the same "
+                    f"{looping} call. {edits} edit(s) made so far.", usage)
         # OpenAI requires a tool reply per tool_call before any other role, so attach the
         # requested images as user turns only once all tool replies are in.
         for src, uri in pending_images:

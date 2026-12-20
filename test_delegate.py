@@ -95,6 +95,150 @@ def test_agent_loop_survives_empty_tool_result():
     assert summary == "done", summary
 
 
+def _search_repo():
+    delegate.ROOT = os.path.realpath(tempfile.mkdtemp())
+    os.makedirs(os.path.join(delegate.ROOT, "src"))
+    for rel, text in (("src/big.luau", "one\nlocal needle = 1\n"), ("top.txt", "needle\n")):
+        with open(os.path.join(delegate.ROOT, rel), "w") as f:
+            f.write(text)
+
+
+def test_search_text_searches_a_single_file():
+    # os.walk() on a file yields nothing, so this used to answer "(no matches)" for text
+    # that was there, and workers repeated the search until the step limit.
+    _search_repo()
+    hit = "src/big.luau:2: local needle = 1"
+    assert delegate.tool_search_text("needle", "src/big.luau") == hit
+    assert delegate.tool_search_text("needle", "src/big.luau", "*.py") == hit, \
+        "a file named outright is searched whatever the glob says"
+    assert delegate.tool_search_text("absent", "src/big.luau") == "(no matches)"
+
+
+def test_search_text_caps_matches_in_a_single_file():
+    _search_repo()
+    with open(os.path.join(delegate.ROOT, "top.txt"), "w") as f:
+        f.write("needle\n" * (delegate.MAX_SEARCH_MATCHES + 5))
+    lines = delegate.tool_search_text("needle", "top.txt").splitlines()
+    assert len(lines) == delegate.MAX_SEARCH_MATCHES + 1 and lines[-1] == "... (truncated)"
+
+
+def test_search_text_reports_a_missing_or_outside_path():
+    _search_repo()
+    out = delegate.tool_search_text("needle", "src/gone.luau")
+    assert out == "Path does not exist: src/gone.luau", out
+    out = delegate.run_tool("search_text", {"pattern": "x", "path": "../outside.txt"})
+    assert "outside the working directory" in out, out
+
+
+def test_search_text_still_walks_a_folder():
+    _search_repo()
+    assert sorted(delegate.tool_search_text("needle").splitlines()) == [
+        "src/big.luau:2: local needle = 1", "top.txt:1: needle"]
+    assert delegate.tool_search_text("needle", ".", "*.txt") == "top.txt:1: needle"
+    assert delegate.tool_search_text("needle", "src") == "src/big.luau:2: local needle = 1"
+
+
+def _run_loop(calls, max_steps=40):
+    """Drive agent_loop with one (name, args) call per step, then a summary.
+
+    Returns (summary, usage, the tool results the worker was shown)."""
+    original_chat = delegate.chat_completion
+    seen, pending = [], list(calls)
+
+    def chat(backend, messages, timeout):
+        seen[:] = [m["content"] for m in messages if m["role"] == "tool"]
+        if not pending:
+            return {"choices": [{"message": {"content": "SUMMARY: done"}}]}
+        name, args = pending.pop(0)
+        return {"usage": {"total_tokens": 1}, "choices": [{"message": {"tool_calls": [
+            {"id": "c", "function": {"name": name, "arguments": json.dumps(args)}}]}}]}
+
+    delegate.chat_completion = chat
+    try:
+        summary, usage = delegate.agent_loop("deepseek", "t", max_steps, 30)
+    finally:
+        delegate.chat_completion = original_chat
+    return summary, usage, seen
+
+
+def test_repeat_guard_notes_then_ends_a_looping_run():
+    _search_repo()
+    same = ("search_text", {"pattern": "absent"})
+    summary, usage, seen = _run_loop([same] * 40)
+    assert seen[0] == "(no matches)" and "unchanged" in seen[1], seen
+    assert usage["calls"] == delegate.MAX_REPEATS + 1, usage
+    assert summary.startswith("Stopped early") and "search_text" in summary, summary
+
+
+def test_repeat_guard_catches_alternating_calls():
+    _search_repo()
+    pair = [("search_text", {"pattern": "absent"}), ("read_file", {"path": "top.txt"})]
+    summary, usage, _ = _run_loop(pair * 20)
+    assert summary.startswith("Stopped early"), summary
+    assert usage["calls"] == 2 * delegate.MAX_REPEATS + 1, usage
+
+
+def test_repeat_guard_lets_a_worker_recheck_after_an_edit():
+    # Same call after an edit is progress, not a loop, even if its answer did not change.
+    _search_repo()
+    calls = []
+    for i in range(delegate.MAX_REPEATS + 3):
+        calls += [("read_file", {"path": "top.txt"}),
+                  ("write_file", {"path": "other.txt", "content": str(i)})]
+    summary, _, seen = _run_loop(calls)
+    assert summary == "SUMMARY: done", summary
+    assert not any("unchanged" in r for r in seen), seen
+
+
+def test_find_files_handles_a_file_and_a_missing_path():
+    _search_repo()
+    assert delegate.tool_find_files("*.luau", "src/big.luau") == "src/big.luau"
+    assert delegate.tool_find_files("*.py", "src/big.luau") == "(no matches)"
+    assert delegate.tool_find_files("*", "gone") == "Path does not exist: gone"
+    assert delegate.tool_find_files("*.luau") == "src/big.luau"
+
+
+def test_a_failed_edit_is_not_counted_as_an_edit():
+    # Counting one let a run that changed nothing go on to run and pass --verify.
+    _search_repo()
+    _, usage, seen = _run_loop([
+        ("write_file", {"path": "../outside.txt", "content": "x"}),
+        ("edit_file", {"path": "../outside.txt", "old_string": "a", "new_string": "b"}),
+        ("write_file", {"path": "top.txt"}),
+        ("write_file", {"path": "top.txt", "content": "lone surrogate \ud800"})])
+    assert usage["edits"] == 0, (usage, seen)
+    with open(os.path.join(delegate.ROOT, "top.txt")) as f:
+        assert f.read() == "needle\n", "a write that cannot be encoded must not truncate"
+
+
+def test_repeat_guard_catches_rewriting_the_same_content():
+    _search_repo()
+    same = ("write_file", {"path": "new.txt", "content": "caf\u00e9\r\n"})
+    summary, usage, seen = _run_loop([same] * 40)
+    assert usage["edits"] == 1, usage
+    assert seen[0].startswith("Wrote ") and seen[1].startswith("No change"), seen
+    assert summary.startswith("Stopped early"), summary
+
+
+def test_edit_file_keeps_the_files_line_endings():
+    # read_file shows the worker "\n" whatever is on disk, so its strings arrive with "\n".
+    delegate.ROOT = os.path.realpath(tempfile.mkdtemp())
+    target = os.path.join(delegate.ROOT, "a.txt")
+    for before, old, new, after in (
+        (b"one\r\ntwo\r\nend\r\n", "one", "1", b"1\r\ntwo\r\nend\r\n"),
+        (b"one\r\ntwo\r\nend\r\n", "one\ntwo", "1\n2\n3", b"1\r\n2\r\n3\r\nend\r\n"),
+        (b"one\r\ntwo\r\nend\r\n", "one\r\ntwo", "1\r\n2", b"1\r\n2\r\nend\r\n"),
+        (b"one\ntwo\nend\n", "one\ntwo", "1\n2", b"1\n2\nend\n"),
+        (b"top\r\none\ntwo\n", "one\ntwo", "1\n2", b"top\r\n1\n2\n"),  # mixed endings
+    ):
+        with open(target, "wb") as f:
+            f.write(before)
+        out = delegate.tool_edit_file("a.txt", old, new)
+        with open(target, "rb") as f:
+            got = f.read()
+        assert out.startswith("Edited ") and got == after, (before, old, out, got)
+
+
 def test_summarize_ledger_totals():
     rows = [
         {"ts": "2026-09-01T10:00:00Z", "backend": "deepseek", "model": "deepseek-chat",
