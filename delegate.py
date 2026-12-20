@@ -241,6 +241,7 @@ IGNORE_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__",
                "dist", "build", ".next", ".mypy_cache", ".pytest_cache"}
 MAX_READ_BYTES = 200_000
 MAX_SEARCH_MATCHES = 200
+MAX_REPEATS = 3  # identical tool calls answered with a note before the run is ended
 MAX_IMAGE_BYTES = 8_000_000
 IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
               ".gif": "image/gif", ".webp": "image/webp"}
@@ -929,8 +930,16 @@ def tool_search_text(pattern, path=".", glob="*"):
         rx = re.compile(pattern)
     except re.error as e:
         return f"Bad regex: {e}"
+    if not os.path.exists(base):
+        return f"Path does not exist: {path}"
+    if os.path.isfile(base):
+        # os.walk() yields nothing for a file, which reads as "(no matches)". A file
+        # named outright is searched whatever the glob says.
+        walk, glob = [(os.path.dirname(base), [], [os.path.basename(base)])], "*"
+    else:
+        walk = os.walk(base)
     out = []
-    for dirpath, dirnames, filenames in os.walk(base):
+    for dirpath, dirnames, filenames in walk:
         dirnames[:] = [d for d in dirnames if d not in IGNORE_DIRS]
         for fn in filenames:
             if not fnmatch.fnmatch(fn, glob):
@@ -999,7 +1008,7 @@ TOOLS_SPEC = [
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string", "description": "Python regex"},
-                    "path": {"type": "string", "description": "Root, default '.'"},
+                    "path": {"type": "string", "description": "File or directory, default '.'"},
                     "glob": {"type": "string", "description": "Filename glob, default '*'"},
                 },
                 "required": ["pattern"],
@@ -1301,6 +1310,9 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
     # success from this number.
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
              "calls": 0, "edits": 0}
+    # (tool, arguments) -> [result, repeats] since the last edit. A worker that asks the
+    # same question again gets the same answer, and once burned 40 steps doing so.
+    seen = {}
     for step in range(1, max_steps + 1):
         try:
             resp = chat_completion(backend, messages, timeout)
@@ -1336,6 +1348,7 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
             "content": msg.get("content") or "",
             "tool_calls": tool_calls,
         })
+        looping = None  # name of a tool call repeated MAX_REPEATS times
         pending_images = []  # (src, uri) to attach as user turns after the tool replies
         for call in tool_calls:
             fn = call.get("function", {})
@@ -1376,11 +1389,26 @@ def agent_loop(backend, task, max_steps, timeout, image_uris=None, edited_paths=
                             except Exception:  # noqa: BLE001 - telemetry, never fatal
                                 pass
                 log(f"[step {step}] {name}({_brief(args)}) -> {(result.splitlines() or [''])[0][:120]}")
+            key = (name, json.dumps(raw_args if args is None else args, sort_keys=True))
+            if name in ("write_file", "edit_file") and result.startswith(("Wrote ", "Edited ")):
+                seen.clear()  # the files changed, so checking them again is progress
+            elif key in seen and seen[key][0] == result:
+                seen[key][1] += 1
+                if seen[key][1] >= MAX_REPEATS:
+                    looping = name
+                result = (f"Repeated call: the result of this exact {name} call is unchanged, "
+                          f"see above. Try something else, or finish with your summary.")
+            else:
+                seen[key] = [result, 0]
             messages.append({
                 "role": "tool",
                 "tool_call_id": call.get("id", ""),
                 "content": result,
             })
+        if looping:
+            log(f"[step {step}] stopped: {looping} repeated with the same arguments")
+            return (f"Stopped early at step {step}: the worker kept repeating the same "
+                    f"{looping} call. {edits} edit(s) made so far.", usage)
         # OpenAI requires a tool reply per tool_call before any other role, so attach the
         # requested images as user turns only once all tool replies are in.
         for src, uri in pending_images:
