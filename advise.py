@@ -61,6 +61,13 @@ def read_phase(claude_md_text: str) -> Optional[Phase]:
 # dominate a raw sum.
 WEIGHTS = {"input": 1.0, "output": 5.0, "cache_write_5m": 1.25,
            "cache_write_1h": 2.0, "cache_read": 0.1}
+# Newer models discount cache reads further; any model not listed pays WEIGHTS["cache_read"].
+CACHE_READ_WEIGHTS = {
+    "claude-opus-5-5": 0.05, "claude-opus-5-6": 0.05,
+    "claude-sonnet-5-5": 0.05, "claude-sonnet-5-6": 0.05,
+    "claude-fable-5-1": 0.025, "claude-fable-5-2": 0.025,
+    "claude-mythos-5-1": 0.025, "claude-mythos-5-2": 0.025,
+}
 
 # A delegation that starts this soon after a failed one is counted as rework: the
 # orchestrator was fixing what the worker got wrong, not starting something new.
@@ -110,14 +117,14 @@ def _as_int(v) -> int:
         return 0
 
 
-def _record_tokens(usage: dict):
+def _record_tokens(usage: dict, model=None):
     """(input, output, cache_write, cache_read, weighted) for one usage dict."""
     inp = _as_int(usage.get("input_tokens"))
     out = _as_int(usage.get("output_tokens"))
     cache_read = _as_int(usage.get("cache_read_input_tokens"))
     cache_write = _as_int(usage.get("cache_creation_input_tokens"))
     weighted = (inp * WEIGHTS["input"] + out * WEIGHTS["output"]
-                + cache_read * WEIGHTS["cache_read"])
+                + cache_read * CACHE_READ_WEIGHTS.get(str(model), WEIGHTS["cache_read"]))
     creation = usage.get("cache_creation")
     if isinstance(creation, dict):
         weighted += (_as_int(creation.get("ephemeral_5m_input_tokens"))
@@ -153,7 +160,8 @@ CACHE_PATH = os.path.join(os.path.expanduser("~"), ".claude", "delegate-advise-c
 
 # Part of the cache, so changing the weights or the fields drops every old entry. Bump the
 # number when _read_session changes what it computes.
-_CACHE_VERSION = json.dumps([1, WEIGHTS, Session._fields], sort_keys=True)
+_CACHE_VERSION = json.dumps([1, WEIGHTS, CACHE_READ_WEIGHTS, Session._fields],
+                            sort_keys=True)
 
 
 def _load_cache() -> dict:
@@ -237,7 +245,7 @@ def _read_session(path: str) -> Optional[Session]:
             usage = message.get("usage")
             if not isinstance(usage, dict):
                 continue
-            inp, out, cache_write, cache_read, w = _record_tokens(usage)
+            inp, out, cache_write, cache_read, w = _record_tokens(usage, model)
             totals[0] += inp
             totals[1] += out
             totals[2] += cache_write
@@ -469,9 +477,9 @@ NEVER_DOWN = {"design", "debug", "security"}
 # limit is an open research item, so no version rung until that is measured.
 DEFAULT_ADVISOR = {
     "ladder": [
-        {"model": "claude-opus-5-5", "effort": "low"},
-        {"model": "claude-opus-5-5", "effort": "medium"},
-        {"model": "claude-opus-5-5", "effort": "high"},
+        {"model": "claude-opus-5-6", "effort": "low"},
+        {"model": "claude-opus-5-6", "effort": "medium"},
+        {"model": "claude-opus-5-6", "effort": "high"},
     ],
     "phase_rung": {"idea": 1, "spec": 1, "building": 1, "testing": 0, "shipped": 0,
                    "parked": 0},
@@ -617,7 +625,8 @@ def report_rows(sessions: List[Session], ledger: List[dict]) -> List[dict]:
 
 
 REPORT_FOOTER = ("weighted = input + 5x output + 1.25x/2x cache write (5m/1h) "
-                 "+ 0.1x cache read: an API-price proxy for limit usage, not a bill.")
+                 "+ 0.025x to 0.1x cache read (by model): an API-price proxy for limit "
+                 "usage, not a bill.")
 
 
 def format_report(rows: List[dict], days: int) -> str:
@@ -694,8 +703,10 @@ def current_setting(payload: dict,
 
     Which fields a real hook payload carries is checked in the hook task; until
     then every shape below is accepted, in this order: the payload itself, the
-    last assistant record in its transcript, the newest other transcript in that
-    folder, then `effortLevel` from ~/.claude/settings.json.
+    last assistant record in its transcript, then, for effort only, the newest other
+    transcript in that folder and `effortLevel` from ~/.claude/settings.json. The
+    model is never taken from another session: at the first prompt this transcript
+    has no assistant record yet, and after a model switch the old one would be wrong.
     """
     payload = payload if isinstance(payload, dict) else {}
     model = payload.get("model")
@@ -734,12 +745,8 @@ def current_setting(payload: dict,
                 continue
             if newest_mtime is None or mtime > newest_mtime:
                 newest, newest_mtime = path, mtime
-        if newest:
-            found_model, found_effort = _last_assistant_setting(newest)
-            model = model or found_model
-            effort = effort or found_effort
-    if model and effort:
-        return model, effort
+        if newest and not effort:
+            effort = _last_assistant_setting(newest)[1]
     return model, effort or _settings_effort()
 
 

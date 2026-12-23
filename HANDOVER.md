@@ -8,7 +8,7 @@ holds what was done, in more detail.
 ## Where things stand (2026-12-19)
 
 - CI is green on `master` on all four jobs (Linux and Windows, Python 3.8 and 3.14):
-  `test_delegate.py` 71 checks, `test_advise.py` 35 checks.
+  `test_delegate.py` 71 checks, `test_advise.py` 37 checks.
 - Plugin version `0.4.4`, for both the full plugin and `directory-plugin/`. On this machine
   `claude plugin list` reports `0.4.4`, read from this checkout, and the `delegate` launcher
   points here too, so `master` is what runs.
