@@ -107,7 +107,7 @@ def _write_jsonl(path, records):
             f.write("\n")
 
 
-def _assistant(cwd, ts, model="claude-opus-5-5", usage=None, effort="medium",
+def _assistant(cwd, ts, model="claude-opus-5-6", usage=None, effort="medium",
                session_id="s1"):
     rec = {"type": "assistant", "sessionId": session_id, "cwd": cwd,
            "timestamp": ts, "effort": effort, "message": {"model": model}}
@@ -133,8 +133,8 @@ def test_load_sessions_sums_columns_separately():
     assert s.output == 200, s.output
     assert s.cache_read == 2000, s.cache_read
     assert s.cache_write == 800, s.cache_write
-    assert s.weighted == 2 * (2 + 100 * 5 + 1000 * 0.1 + 400 * 2.0), s.weighted
-    assert s.model == "claude-opus-5-5", s.model
+    assert s.weighted == 2 * (2 + 100 * 5 + 1000 * 0.05 + 400 * 2.0), s.weighted
+    assert s.model == "claude-opus-5-6", s.model
     assert s.effort == "medium", s.effort
 
 
@@ -237,7 +237,7 @@ def test_load_sessions_skips_garbage():
     ])
     sessions = advise.load_sessions(tmp, _utc(2026, 1, 1))
     assert len(sessions) == 1, sessions
-    assert sessions[0].model == "claude-opus-5-5", sessions[0].model
+    assert sessions[0].model == "claude-opus-5-6", sessions[0].model
 
 
 def _git_commit(repo, message):
@@ -269,7 +269,7 @@ def test_phase_history_reads_git_log():
 
 
 def _session(cwd, start, end):
-    return advise.Session("s1", cwd, start, end, "claude-opus-5-5", "medium",
+    return advise.Session("s1", cwd, start, end, "claude-opus-5-6", "medium",
                           0, 0, 0, 0, 0.0)
 
 
@@ -341,7 +341,7 @@ def _phase_repo(*phases):
     return repo
 
 
-def _session_at(cwd, start, model="claude-opus-5-5", effort="medium"):
+def _session_at(cwd, start, model="claude-opus-5-6", effort="medium"):
     return advise.Session("s", cwd, start, start + datetime.timedelta(hours=1),
                           model, effort, 10, 20, 30, 40, 100.0)
 
@@ -389,16 +389,16 @@ def test_delegate_dispatches_advise():
 
 def test_advise_silent_when_matching():
     repo = _phase_repo(("building", "2026-11-20"))
-    assert advise.advise_line(repo, [], "claude-opus-5-5", "medium",
+    assert advise.advise_line(repo, [], "claude-opus-5-6", "medium",
                               advise.advisor_config({}), [], []) is None
 
 
 def test_advise_docs_task_recommends_low():
     repo = _phase_repo(("building", "2026-11-20"))
-    line = advise.advise_line(repo, ["docs"], "claude-opus-5-5", "medium",
+    line = advise.advise_line(repo, ["docs"], "claude-opus-5-6", "medium",
                               advise.advisor_config({}), [], [])
     assert line is not None
-    assert "low (now claude-opus-5-5 medium)" in line, line
+    assert "low (now claude-opus-5-6 medium)" in line, line
     assert "building since 2026-11-20" in line, line
     assert "task docs" in line, line
     assert "none yet at low" in line, line
@@ -415,17 +415,17 @@ def test_advise_no_phase_never_fails():
 
 def test_advise_no_phase_speaks_even_when_matching():
     repo = tempfile.mkdtemp()
-    line = advise.advise_line(repo, [], "claude-opus-5-5", "medium",
+    line = advise.advise_line(repo, [], "claude-opus-5-6", "medium",
                               advise.advisor_config({}), [], [])
     assert line is not None and "propose one line" in line, line
 
 
 def test_advise_never_down_for_design():
     repo = _phase_repo(("shipped", "2026-10-01"))
-    line = advise.advise_line(repo, ["design"], "claude-opus-5-5", "low",
+    line = advise.advise_line(repo, ["design"], "claude-opus-5-6", "low",
                               advise.advisor_config({}), [], [])
     assert line is not None
-    assert "claude-opus-5-5 medium" in line, line
+    assert "claude-opus-5-6 medium" in line, line
 
 
 def _dated_commit(repo, name, date):
@@ -461,12 +461,30 @@ def test_current_setting_falls_back_to_transcript():
     tmp = tempfile.mkdtemp()
     path = os.path.join(tmp, "t.jsonl")
     _write_jsonl(path, [_assistant(tmp, "2026-11-30T21:17:26.235Z",
-                                   model="claude-opus-5-5", effort="high")])
+                                   model="claude-opus-5-6", effort="high")])
     assert advise.current_setting({"transcript_path": path}, tmp) == (
-        "claude-opus-5-5", "high")
+        "claude-opus-5-6", "high")
     assert advise.current_setting(
         {"model": {"id": "claude-fable-5-2"}, "effort": "low"}, tmp) == (
         "claude-fable-5-2", "low")
+
+
+def test_current_setting_never_takes_the_model_from_another_session():
+    tmp = tempfile.mkdtemp()
+    _write_jsonl(os.path.join(tmp, "old.jsonl"),
+                 [_assistant(tmp, "2026-11-30T21:17:26.235Z",
+                             model="claude-opus-5-5", effort="high")])
+    new = os.path.join(tmp, "new.jsonl")
+    _write_jsonl(new, [])
+    assert advise.current_setting({"transcript_path": new}, tmp) == (None, "high")
+
+
+def test_cache_read_weight_depends_on_the_model():
+    usage = {"cache_read_input_tokens": 1000}
+    for model, want in (("claude-opus-5-6", 50), ("claude-opus-5-5", 50),
+                        ("claude-fable-5-2", 25), ("claude-opus-5", 100), (None, 100)):
+        got = advise._record_tokens(usage, model)[4]
+        assert abs(got - want) < 1e-9, (model, got)
 
 
 def test_load_sessions_only_cwd_scans_one_project():
@@ -488,7 +506,7 @@ def test_load_sessions_only_cwd_scans_one_project():
 
 def test_advise_line_without_history():
     repo = _phase_repo(("building", "2026-11-20"))
-    line = advise.advise_line(repo, ["docs"], "claude-opus-5-5", "medium",
+    line = advise.advise_line(repo, ["docs"], "claude-opus-5-6", "medium",
                               advise.advisor_config({}), None, [])
     assert line is not None
     assert ("Evidence: not loaded (history too slow for a hook; "
@@ -510,7 +528,7 @@ def test_hook_prints_once_per_session():
         f.write("# X\n\n## Phase\nshipped (since 2026-10-01)\n")
     fixture = os.path.join(tempfile.mkdtemp(), "t.jsonl")
     _write_jsonl(fixture, [_assistant(repo, "2026-11-30T21:17:26.235Z",
-                                      model="claude-opus-5-5", effort="high")])
+                                      model="claude-opus-5-6", effort="high")])
     payload = {"session_id": uuid.uuid4().hex, "cwd": repo,
                "prompt": "update the README", "transcript_path": fixture}
     env = _hook_env(tempfile.mkdtemp())
@@ -518,7 +536,7 @@ def test_hook_prints_once_per_session():
     first = subprocess.run(cmd, input=json.dumps(payload), capture_output=True,
                            text=True, env=env)
     assert first.returncode == 0, first.stderr
-    assert "advise: claude-opus-5-5 low" in first.stdout, first.stdout
+    assert "advise: claude-opus-5-6 low" in first.stdout, first.stdout
     second = subprocess.run(cmd, input=json.dumps(payload), capture_output=True,
                             text=True, env=env)
     assert second.returncode == 0, second.stderr
