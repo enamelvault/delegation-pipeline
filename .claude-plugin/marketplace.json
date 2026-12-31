@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "delegation-pipeline",
-      "description": "The /delegate and /orchestrate commands and skills: offload any diff-verifiable work to cheap OpenAI-compatible workers (DeepSeek by default, which receives the task and the files it edits), verify and commit, then review the diff. The worker is included and set up on first session start.",
+      "description": "The /delegate and /orchestrate commands and skills: offload any diff-verifiable work to cheap OpenAI-compatible workers (DeepSeek by default, which receives the task and every file the worker reads or edits), verify and commit, then review the diff. The worker is included and set up on first session start.",
       "source": "./",
       "category": "productivity"
     }
